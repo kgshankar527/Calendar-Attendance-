@@ -1,0 +1,194 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all access by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable hardened global helpers
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateKey(key) {
+      return key is string && key.size() == 10 && key.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidMonthKey(key) {
+      return key is string && key.size() == 7 && key.matches('^[0-9]{4}-[0-9]{2}$');
+    }
+
+    function isValidTimeStr(val) {
+      return val is string && val.size() <= 5 && (val == '' || val.matches('^([0-1][0-9]|2[0-3]):[0-5][0-9]$'));
+    }
+
+    // Validation Blueprint: UserProfile
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['userId', 'displayName', 'workTitle', 'dailyRate', 'weeklyOffDay', 'language', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'displayName', 'workTitle', 'dailyRate', 'weeklyOffDay', 'language', 'createdAt', 'updatedAt'])
+        && data.userId is string
+        && data.userId.size() > 0
+        && data.userId.size() <= 128
+        && data.userId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.userId == request.auth.uid
+        && data.userId == userId
+        && data.displayName is string
+        && data.displayName.size() <= 80
+        && data.workTitle is string
+        && data.workTitle.size() <= 100
+        && data.dailyRate is number
+        && data.dailyRate >= 0
+        && data.dailyRate <= 1000000
+        && data.weeklyOffDay is int
+        && data.weeklyOffDay >= -1
+        && data.weeklyOffDay <= 6
+        && data.language is string
+        && data.language in ['hi', 'en']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: AttendanceRecord
+    function isValidAttendanceRecord(data, userId, dateKey) {
+      return data.keys().hasAll(['userId', 'date', 'monthKey', 'status', 'overtimeHours', 'checkIn', 'checkOut', 'note', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'date', 'monthKey', 'status', 'overtimeHours', 'checkIn', 'checkOut', 'note', 'createdAt', 'updatedAt'])
+        && data.userId is string
+        && data.userId.size() > 0
+        && data.userId.size() <= 128
+        && data.userId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.userId == request.auth.uid
+        && data.userId == userId
+        && isValidDateKey(data.date)
+        && data.date == dateKey
+        && isValidMonthKey(data.monthKey)
+        && data.monthKey == dateKey[0:7]
+        && data.status is string
+        && data.status in ['full_day', 'half_day', 'absent', 'holiday']
+        && data.overtimeHours is number
+        && data.overtimeHours >= 0
+        && data.overtimeHours <= 16
+        && isValidTimeStr(data.checkIn)
+        && isValidTimeStr(data.checkOut)
+        && data.note is string
+        && data.note.size() <= 240
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: MonthlySummary
+    function isValidMonthlySummary(data, userId, monthKey) {
+      return data.keys().hasAll(['userId', 'monthKey', 'fullDays', 'halfDays', 'absentDays', 'holidayDays', 'overtimeHours', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'monthKey', 'fullDays', 'halfDays', 'absentDays', 'holidayDays', 'overtimeHours', 'updatedAt'])
+        && data.userId is string
+        && data.userId.size() > 0
+        && data.userId.size() <= 128
+        && data.userId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.userId == request.auth.uid
+        && data.userId == userId
+        && isValidMonthKey(data.monthKey)
+        && data.monthKey == monthKey
+        && data.fullDays is int
+        && data.fullDays >= 0
+        && data.fullDays <= 31
+        && data.halfDays is int
+        && data.halfDays >= 0
+        && data.halfDays <= 31
+        && data.absentDays is int
+        && data.absentDays >= 0
+        && data.absentDays <= 31
+        && data.holidayDays is int
+        && data.holidayDays >= 0
+        && data.holidayDays <= 31
+        && (data.fullDays + data.halfDays + data.absentDays + data.holidayDays) <= 31
+        && data.overtimeHours is number
+        && data.overtimeHours >= 0
+        && data.overtimeHours <= 500
+        && data.updatedAt is timestamp;
+    }
+
+    // User profile and preferences (strictly owner-only, no PII stored)
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'workTitle', 'dailyRate', 'weeklyOffDay', 'language', 'updatedAt'])
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Individual daily attendance records
+      match /attendance/{dateKey} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidDateKey(dateKey);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidDateKey(dateKey)
+          && isValidAttendanceRecord(incoming(), userId, dateKey)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidDateKey(dateKey)
+          && isValidAttendanceRecord(incoming(), userId, dateKey)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'overtimeHours', 'checkIn', 'checkOut', 'note', 'updatedAt'])
+          && incoming().userId == existing().userId
+          && incoming().date == existing().date
+          && incoming().monthKey == existing().monthKey
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidDateKey(dateKey);
+      }
+
+      // Aggregated monthly summaries for All-Time overview
+      match /monthlySummaries/{monthKey} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidMonthKey(monthKey);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidMonthKey(monthKey)
+          && isValidMonthlySummary(incoming(), userId, monthKey)
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidMonthKey(monthKey)
+          && isValidMonthlySummary(incoming(), userId, monthKey)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['fullDays', 'halfDays', 'absentDays', 'holidayDays', 'overtimeHours', 'updatedAt'])
+          && incoming().userId == existing().userId
+          && incoming().monthKey == existing().monthKey
+          && incoming().updatedAt == request.time;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidMonthKey(monthKey);
+      }
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Haaziri — कैलेंडर अटेंडेंस",
+  "description": "कैलेंडर में फुल डे, हाफ डे, गैरहाज़िरी, छुट्टी और ऑल टाइम अटेंडेंस रिकॉर्ड रखने का आसान रजिस्टर।",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
